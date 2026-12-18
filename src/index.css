@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --primary: #087F5B;
+    --primary-dark: #065F43;
+    --secondary: #20A36B;
+    --accent: #FF9F43;
+    --bg-main: #F7F9F7;
+    --text-main: #17231D;
+  }
+}
+
+/* Custom scrollbar and sleek aesthetics */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #F1F5F1;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}

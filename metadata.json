@@ -1,0 +1,6 @@
+{
+  "name": "OUEDFOOD | وادي فود",
+  "description": "Enterprise Food Delivery & Logistics Platform for El Oued, Algeria and beyond.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
