@@ -109,6 +109,8 @@ export interface Order {
   driverId?: string;
   driverName?: string;
   driverPhone?: string;
+  driverAccepted?: boolean;
+  declinedDriverIds?: string[];
   items: OrderItem[];
   subtotal: number;
   deliveryFee: number;

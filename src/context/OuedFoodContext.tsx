@@ -50,6 +50,10 @@ interface OuedFoodContextType {
   
   // Driver Actions
   toggleDriverOnline: (driverId: string) => void;
+  acceptOrderByDriver: (orderId: string, driverId: string) => void;
+  declineOrderByDriver: (orderId: string, driverId: string, reason?: string) => void;
+  cancelOrderByDriver: (orderId: string, driverId: string, reason?: string) => void;
+  restoreDeclinedOrdersForDriver: (driverId: string) => void;
   
   // Admin Actions
   approveRestaurant: (restaurantId: string) => void;
@@ -415,25 +419,160 @@ export const OuedFoodProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     setOrders(prev => prev.map(o => {
       if (o.id === orderId) {
+        const nextStatus: OrderStatus = o.status === 'PENDING' ? 'ACCEPTED' : o.status;
         return {
           ...o,
           driverId: drv.id,
           driverName: drv.name,
           driverPhone: drv.phone,
-          status: 'ACCEPTED',
+          driverAccepted: false,
+          declinedDriverIds: (o.declinedDriverIds || []).filter(id => id !== drv.id),
+          status: nextStatus,
           updatedAt: new Date().toISOString(),
           statusHistory: [
             ...o.statusHistory,
             {
-              status: 'ACCEPTED',
+              status: nextStatus,
               timestamp: new Date().toISOString(),
-              note: `تم تعيين الموصل ${drv.name} للطلب`
+              note: `تم تعيين الموصل ${drv.name} للطلب (في انتظار قبول السائق)`
             }
           ]
         };
       }
       return o;
     }));
+  };
+
+  const acceptOrderByDriver = (orderId: string, driverId: string) => {
+    const drv = drivers.find(d => d.id === driverId);
+    if (!drv) return;
+
+    setOrders(prev => prev.map(o => {
+      if (o.id === orderId) {
+        const nextStatus: OrderStatus = o.status === 'PENDING' ? 'ACCEPTED' : o.status;
+        return {
+          ...o,
+          driverId: drv.id,
+          driverName: drv.name,
+          driverPhone: drv.phone,
+          driverAccepted: true,
+          declinedDriverIds: (o.declinedDriverIds || []).filter(id => id !== drv.id),
+          status: nextStatus,
+          updatedAt: new Date().toISOString(),
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              status: nextStatus,
+              timestamp: new Date().toISOString(),
+              note: `تم قبول توصيل الطلب من طرف السائق ${drv.name}`
+            }
+          ]
+        };
+      }
+      return o;
+    }));
+
+    setAuditLogs(prev => [
+      {
+        id: `log-${Date.now()}`,
+        action: 'DRIVER_ACCEPT_ORDER',
+        performedBy: drv.name,
+        timestamp: new Date().toISOString(),
+        details: `السائق ${drv.name} قبل توصيل الطلب ${orderId}`
+      },
+      ...prev
+    ]);
+  };
+
+  const declineOrderByDriver = (orderId: string, driverId: string, reason?: string) => {
+    const drv = drivers.find(d => d.id === driverId);
+    if (!drv) return;
+
+    setOrders(prev => prev.map(o => {
+      if (o.id === orderId) {
+        const declined = Array.from(new Set([...(o.declinedDriverIds || []), drv.id]));
+        const isAssignedToDriver = o.driverId === drv.id;
+        return {
+          ...o,
+          driverId: isAssignedToDriver ? undefined : o.driverId,
+          driverName: isAssignedToDriver ? undefined : o.driverName,
+          driverPhone: isAssignedToDriver ? undefined : o.driverPhone,
+          driverAccepted: isAssignedToDriver ? false : o.driverAccepted,
+          declinedDriverIds: declined,
+          updatedAt: new Date().toISOString(),
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              status: o.status,
+              timestamp: new Date().toISOString(),
+              note: reason
+                ? `رفض السائق ${drv.name} التوصيل: ${reason}`
+                : `رفض السائق ${drv.name} استلام التوصيل وأعيد الطلب للقائمة`
+            }
+          ]
+        };
+      }
+      return o;
+    }));
+
+    setAuditLogs(prev => [
+      {
+        id: `log-${Date.now()}`,
+        action: 'DRIVER_DECLINE_ORDER',
+        performedBy: drv.name,
+        timestamp: new Date().toISOString(),
+        details: `السائق ${drv.name} رفض التوصيل للطلب ${orderId}${reason ? ` (${reason})` : ''}`
+      },
+      ...prev
+    ]);
+  };
+
+  const cancelOrderByDriver = (orderId: string, driverId: string, reason?: string) => {
+    const drv = drivers.find(d => d.id === driverId);
+    if (!drv) return;
+
+    setOrders(prev => prev.map(o => {
+      if (o.id === orderId) {
+        return {
+          ...o,
+          driverId: drv.id,
+          driverName: drv.name,
+          driverPhone: drv.phone,
+          driverAccepted: false,
+          status: 'CANCELLED',
+          updatedAt: new Date().toISOString(),
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              status: 'CANCELLED',
+              timestamp: new Date().toISOString(),
+              note: reason
+                ? `تم إلغاء الطلب من طرف السائق ${drv.name}: ${reason}`
+                : `تم إلغاء الطلب من طرف السائق ${drv.name}`
+            }
+          ]
+        };
+      }
+      return o;
+    }));
+
+    setAuditLogs(prev => [
+      {
+        id: `log-${Date.now()}`,
+        action: 'DRIVER_CANCEL_ORDER',
+        performedBy: drv.name,
+        timestamp: new Date().toISOString(),
+        details: `السائق ${drv.name} ألغى الطلب ${orderId}${reason ? ` (${reason})` : ''}`
+      },
+      ...prev
+    ]);
+  };
+
+  const restoreDeclinedOrdersForDriver = (driverId: string) => {
+    setOrders(prev => prev.map(o => ({
+      ...o,
+      declinedDriverIds: (o.declinedDriverIds || []).filter(id => id !== driverId)
+    })));
   };
 
   const verifyOrderQr = (orderId: string, qrToken: string): boolean => {
@@ -551,6 +690,10 @@ export const OuedFoodProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       deleteMenuItem,
       toggleRestaurantOpen,
       toggleDriverOnline,
+      acceptOrderByDriver,
+      declineOrderByDriver,
+      cancelOrderByDriver,
+      restoreDeclinedOrdersForDriver,
       approveRestaurant,
       approveDriver,
       createSupportTicket,

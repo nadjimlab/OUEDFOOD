@@ -7,8 +7,162 @@
     --secondary: #20A36B;
     --accent: #FF9F43;
     --bg-main: #F7F9F7;
+    --surface: #FFFFFF;
     --text-main: #17231D;
+    --text-muted: #758078;
+    --border-soft: #E8EDE9;
+
+    /* Fluid typography scale (clamp) */
+    --font-display: clamp(1.75rem, 1.2rem + 2.2vw, 3.5rem);
+    --font-h2: clamp(1.15rem, 0.95rem + 0.9vw, 2rem);
+    --font-body: clamp(0.875rem, 0.82rem + 0.25vw, 1.125rem);
+    --font-caption: clamp(0.72rem, 0.68rem + 0.15vw, 0.95rem);
+
+    /* Fluid spacing & safe overscan tokens */
+    --space-gutter: clamp(0.75rem, 0.5rem + 1vw, 2rem);
+    --space-card: clamp(0.875rem, 0.65rem + 0.8vw, 1.75rem);
+    --overscan-inline: clamp(1rem, 2.5vw, 3.5rem);
+    --overscan-block: clamp(1rem, 2vh, 2.5rem);
   }
+
+  /* Surface-specific scaling & density */
+  html[data-surface="tv"] {
+    --font-display: clamp(2.5rem, 2rem + 1.8vw, 4.75rem);
+    --font-h2: clamp(1.5rem, 1.2rem + 1vw, 2.6rem);
+    --font-body: clamp(1.05rem, 0.95rem + 0.4vw, 1.5rem);
+    --overscan-inline: clamp(2.5rem, 4.5vw, 7rem);
+    --overscan-block: clamp(1.5rem, 4vh, 4.5rem);
+    font-size: clamp(16px, 0.95vw, 26px);
+  }
+
+  html[data-surface="kiosk"] {
+    --font-display: clamp(2.2rem, 1.8rem + 2vw, 4.2rem);
+    --font-h2: clamp(1.4rem, 1.1rem + 1vw, 2.25rem);
+    --overscan-inline: clamp(1.5rem, 4vw, 4.5rem);
+    --overscan-block: clamp(1.25rem, 3vh, 3.5rem);
+  }
+
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--bg-main);
+    color: var(--text-main);
+    font-size: var(--font-body);
+  }
+
+  /* Universal high-visibility focus rings for keyboard & TV D-pad */
+  :focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  html[data-surface="tv"] :focus-visible {
+    outline: 4px solid var(--accent);
+    outline-offset: 4px;
+    box-shadow: 0 0 0 8px rgba(8, 127, 91, 0.25);
+  }
+
+  /* Prevent flex/grid overflow across RTL & LTR */
+  .flex > *,
+  .grid > * {
+    min-width: 0;
+  }
+
+  /* Respect user motion preference */
+  html[data-reduced-motion="true"] *,
+  html[data-reduced-motion="true"] *::before,
+  html[data-reduced-motion="true"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Adaptive utility helpers using logical CSS properties */
+.adaptive-root {
+  min-height: 100dvh;
+  min-height: 100svh;
+  width: 100%;
+  overflow-x: clip;
+}
+
+.adaptive-overscan {
+  width: 100%;
+  padding-inline: var(--overscan-inline);
+}
+
+.px-inline-fluid {
+  padding-inline: var(--space-gutter);
+}
+
+.py-block-fluid {
+  padding-block: var(--space-gutter);
+}
+
+.border-inline-end {
+  border-inline-end-width: 1px;
+  border-inline-end-style: solid;
+}
+
+.inset-inline-start-3 {
+  inset-inline-start: 0.75rem;
+}
+
+.fluid-display {
+  font-size: var(--font-display);
+  line-height: 1.15;
+}
+
+.fluid-h2 {
+  font-size: var(--font-h2);
+  line-height: 1.25;
+}
+
+/* Responsive adaptive grid per detected surface */
+.adaptive-restaurant-grid {
+  display: grid;
+  gap: var(--space-gutter);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 641px) {
+  .adaptive-restaurant-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1025px) {
+  .adaptive-restaurant-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1441px) {
+  .adaptive-restaurant-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 2400px) {
+  .adaptive-restaurant-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+html[data-surface="kiosk"][data-orientation="portrait"] .adaptive-restaurant-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html[data-surface="kiosk"][data-orientation="landscape"] .adaptive-restaurant-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Enforce thumb-friendly >=44px tap targets on touch devices */
+html[data-input="touch"] button,
+html[data-input="touch"] a[role="button"] {
+  min-height: 44px;
 }
 
 /* Custom scrollbar and sleek aesthetics */
