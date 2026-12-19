@@ -1,30 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  APIProvider,
-  Map as GoogleMap,
-  AdvancedMarker,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Order, OrderStatus } from '../../types';
 import { useOuedFood } from '../../context/OuedFoodContext';
-import { Bike, Clock, MapPin, Navigation, Play, Pause, RotateCcw, Store, Home } from 'lucide-react';
+import { Bike, Clock, MapPin, Navigation, Play, Pause, RotateCcw, Store, LocateFixed } from 'lucide-react';
 
 interface LiveDeliveryMapProps {
   order: Order;
   compact?: boolean;
 }
 
-interface RouteSummary {
-  distanceMeters: number;
-  durationMillis: number;
+interface LatLng {
+  lat: number;
+  lng: number;
 }
 
-type ComputeRoutesPromise = ReturnType<
-  typeof google.maps.routes.Route.computeRoutes
->;
+interface RouteSummary {
+  distanceMeters: number;
+  durationSeconds: number;
+}
 
-const DEFAULT_RESTAURANT_COORDS = { lat: 33.3561, lng: 6.8437 };
+const DEFAULT_RESTAURANT_COORDS: LatLng = { lat: 33.3561, lng: 6.8437 };
 
 function getInitialProgress(status: OrderStatus): number {
   switch (status) {
@@ -44,11 +40,7 @@ function getInitialProgress(status: OrderStatus): number {
   }
 }
 
-function interpolateLatLng(
-  from: google.maps.LatLngLiteral,
-  to: google.maps.LatLngLiteral,
-  t: number
-): google.maps.LatLngLiteral {
+function interpolateLatLng(from: LatLng, to: LatLng, t: number): LatLng {
   const clamped = Math.max(0, Math.min(1, t));
   return {
     lat: from.lat + (to.lat - from.lat) * clamped,
@@ -56,191 +48,54 @@ function interpolateLatLng(
   };
 }
 
-function isQuotaError(err: unknown): boolean {
-  const text = String(err ?? '');
-  return (
-    text.includes('429') ||
-    text.includes('RESOURCE_EXHAUSTED') ||
-    text.includes('OVER_QUERY_LIMIT') ||
-    text.includes('QuotaExceededError') ||
-    text.includes('OverQuotaMapError')
-  );
+function haversineMeters(a: LatLng, b: LatLng): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
 }
 
-interface RouteOverlayProps {
-  originLat: number;
-  originLng: number;
-  destLat: number;
-  destLng: number;
-  onPathReady: (points: google.maps.LatLngLiteral[]) => void;
-  onSummaryReady: (summary: RouteSummary | null) => void;
-  onError: (msg: string | null) => void;
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-const RouteOverlay: React.FC<RouteOverlayProps> = ({
-  originLat,
-  originLng,
-  destLat,
-  destLng,
-  onPathReady,
-  onSummaryReady,
-  onError,
-}) => {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes');
-  const polylinesRef = useRef<google.maps.Polyline[]>([]);
-  const lastFetchedKeyRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{ key: string; promise: ComputeRoutesPromise } | null>(null);
-  const onPathReadyRef = useRef(onPathReady);
-  const onSummaryReadyRef = useRef(onSummaryReady);
-  const onErrorRef = useRef(onError);
-
-  useEffect(() => {
-    onPathReadyRef.current = onPathReady;
-    onSummaryReadyRef.current = onSummaryReady;
-    onErrorRef.current = onError;
-  });
-
-  useEffect(() => {
-    if (!routesLib || !map) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      return;
-    }
-
-    const requestKey = `${originLat},${originLng}->${destLat},${destLng}:DRIVING`;
-    if (lastFetchedKeyRef.current === requestKey) {
-      polylinesRef.current.forEach((p) => {
-        if (p.getMap() !== map) p.setMap(map);
-      });
-      return;
-    }
-
-    let cancelled = false;
-    const reusesInFlight = inFlightRef.current?.key === requestKey;
-    let activePromise: ComputeRoutesPromise;
-
-    if (reusesInFlight && inFlightRef.current) {
-      activePromise = inFlightRef.current.promise;
-    } else {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-      lastFetchedKeyRef.current = null;
-
-      const request: google.maps.routes.ComputeRoutesRequest = {
-        origin: { lat: originLat, lng: originLng },
-        destination: { lat: destLat, lng: destLng },
-        travelMode: 'DRIVING',
-        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
-      };
-
-      activePromise = routesLib.Route.computeRoutes(request);
-      inFlightRef.current = { key: requestKey, promise: activePromise };
-    }
-
-    onErrorRef.current(null);
-
-    activePromise
-      .then(({ routes }) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) {
-          inFlightRef.current = null;
-        }
-        lastFetchedKeyRef.current = requestKey;
-
-        if (!routes || routes.length === 0) {
-          onSummaryReadyRef.current(null);
-          return;
-        }
-
-        const primaryRoute = routes[0];
-        const newPolylines = primaryRoute.createPolylines();
-        const collectedPoints: google.maps.LatLngLiteral[] = [];
-
-        newPolylines.forEach((polyline: google.maps.Polyline) => {
-          polyline.setOptions({
-            strokeColor: '#087F5B',
-            strokeOpacity: 0.9,
-            strokeWeight: 6,
-          });
-          polyline.setMap(map);
-
-          const path = polyline.getPath();
-          if (path) {
-            for (let i = 0; i < path.getLength(); i++) {
-              const pt = path.getAt(i);
-              collectedPoints.push({ lat: pt.lat(), lng: pt.lng() });
-            }
+function buildMarkerIcon(label: string, bgColor: string, textColor: string, emoji: string, pulse = false) {
+  const safeLabel = escapeHtml(label);
+  return L.divIcon({
+    className: 'ouedfood-leaflet-marker',
+    html: `
+      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-88%);pointer-events:auto;">
+        <span style="background:${bgColor};color:${textColor};font-family:'Cairo',sans-serif;font-size:10px;font-weight:900;padding:2px 8px;border-radius:9999px;box-shadow:0 2px 6px rgba(0,0,0,0.25);white-space:nowrap;margin-bottom:3px;">
+          ${safeLabel}
+        </span>
+        <div style="position:relative;display:flex;align-items:center;justify-content:center;">
+          ${
+            pulse
+              ? `<span style="position:absolute;width:46px;height:46px;border-radius:9999px;background:rgba(16,185,129,0.35);animation:ouedfoodPing 1.4s cubic-bezier(0,0,0.2,1) infinite;"></span>`
+              : ''
           }
-        });
-
-        polylinesRef.current = newPolylines;
-        if (collectedPoints.length >= 2) {
-          onPathReadyRef.current(collectedPoints);
-        }
-
-        if (primaryRoute.viewport) {
-          map.fitBounds(primaryRoute.viewport, 48);
-        }
-
-        onSummaryReadyRef.current({
-          distanceMeters: primaryRoute.distanceMeters ?? 0,
-          durationMillis: primaryRoute.durationMillis ?? 0,
-        });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) {
-          inFlightRef.current = null;
-        }
-        lastFetchedKeyRef.current = requestKey;
-
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-
-        // Draw a clean fallback dashed line without auto-retrying the Routes API
-        const fallbackLine = new google.maps.Polyline({
-          path: [
-            { lat: originLat, lng: originLng },
-            { lat: destLat, lng: destLng },
-          ],
-          strokeColor: '#087F5B',
-          strokeOpacity: 0.65,
-          strokeWeight: 4,
-          geodesic: true,
-          map,
-        });
-        polylinesRef.current = [fallbackLine];
-
-        const bounds = new google.maps.LatLngBounds();
-        bounds.extend({ lat: originLat, lng: originLng });
-        bounds.extend({ lat: destLat, lng: destLng });
-        map.fitBounds(bounds, 56);
-
-        console.error('Route computation failed:', err);
-        onErrorRef.current(
-          err instanceof Error ? err.message : 'Unable to compute driving route.'
-        );
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [routesLib, map, originLat, originLng, destLat, destLng]);
-
-  useEffect(() => {
-    return () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-    };
-  }, []);
-
-  return null;
-};
+          <div style="position:relative;width:36px;height:36px;border-radius:9999px;background:${bgColor};color:${textColor};display:flex;align-items:center;justify-content:center;border:2.5px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.3);font-size:16px;">
+            ${emoji}
+          </div>
+        </div>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+}
 
 export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact = false }) => {
   const { restaurants, drivers, language, updateDriverLocation } = useOuedFood();
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
   const restaurant = restaurants.find((r) => r.id === order.restaurantId);
   const driver = order.driverId ? drivers.find((d) => d.id === order.driverId) : drivers[0];
@@ -248,16 +103,144 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
   const restaurantCoords = restaurant?.coordinates ?? DEFAULT_RESTAURANT_COORDS;
   const customerCoords = order.coordinates ?? { lat: 33.354, lng: 6.848 };
 
-  const [routePath, setRoutePath] = useState<google.maps.LatLngLiteral[]>([
-    restaurantCoords,
-    customerCoords,
-  ]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const routeLineRef = useRef<L.Polyline | null>(null);
+  const progressLineRef = useRef<L.Polyline | null>(null);
+  const restaurantMarkerRef = useRef<L.Marker | null>(null);
+  const customerMarkerRef = useRef<L.Marker | null>(null);
+  const driverMarkerRef = useRef<L.Marker | null>(null);
+
+  const [routePath, setRoutePath] = useState<LatLng[]>([restaurantCoords, customerCoords]);
   const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
-  const [routeError, setRouteError] = useState<string | null>(null);
   const [progress, setProgress] = useState<number>(() => getInitialProgress(order.status));
   const [isSimulating, setIsSimulating] = useState<boolean>(
     order.status === 'ON_THE_WAY' || order.status === 'PICKED_UP'
   );
+  const [useLiveGps, setUseLiveGps] = useState<boolean>(false);
+
+  const originLat = restaurantCoords.lat;
+  const originLng = restaurantCoords.lng;
+  const destLat = customerCoords.lat;
+  const destLng = customerCoords.lng;
+
+  // Initialize Leaflet map with OpenStreetMap tiles (free, no API key required)
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [(originLat + destLat) / 2, (originLng + destLng) / 2],
+      zoom: 14,
+      zoomControl: true,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+
+    mapRef.current = map;
+
+    // Force proper layout sizing inside drawers/modals
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 150);
+
+    return () => {
+      window.clearTimeout(resizeTimer);
+      map.remove();
+      mapRef.current = null;
+      routeLineRef.current = null;
+      progressLineRef.current = null;
+      restaurantMarkerRef.current = null;
+      customerMarkerRef.current = null;
+      driverMarkerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Fetch real driving route via free public OSRM API (with straight-line fallback)
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const applyFallback = () => {
+      if (cancelled) return;
+      const straight: LatLng[] = [
+        { lat: originLat, lng: originLng },
+        { lat: destLat, lng: destLng },
+      ];
+      setRoutePath(straight);
+      const dist = haversineMeters(straight[0], straight[1]);
+      setRouteSummary({ distanceMeters: dist, durationSeconds: Math.max(240, dist / 6.5) });
+    };
+
+    const url = `https://router.project-osrm.org/route/v1/driving/${originLng},${originLat};${destLng},${destLat}?overview=full&geometries=geojson`;
+
+    fetch(url, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('OSRM failed'))))
+      .then((data) => {
+        if (cancelled) return;
+        const route = data?.routes?.[0];
+        const coords: [number, number][] | undefined = route?.geometry?.coordinates;
+        if (!coords || coords.length < 2) {
+          applyFallback();
+          return;
+        }
+        const latLngs: LatLng[] = coords.map(([lng, lat]) => ({ lat, lng }));
+        setRoutePath(latLngs);
+        setRouteSummary({
+          distanceMeters: Number(route.distance) || haversineMeters(latLngs[0], latLngs[latLngs.length - 1]),
+          durationSeconds: Number(route.duration) || 300,
+        });
+      })
+      .catch(() => {
+        applyFallback();
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [originLat, originLng, destLat, destLng]);
+
+  // Draw route polyline and static restaurant/customer markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const restLabel = language === 'ar' ? 'المطعم' : 'Restaurant';
+    const custLabel = language === 'ar' ? 'عنوان التوصيل' : 'Livraison';
+
+    if (restaurantMarkerRef.current) restaurantMarkerRef.current.remove();
+    restaurantMarkerRef.current = L.marker([originLat, originLng], {
+      icon: buildMarkerIcon(restLabel, '#087F5B', '#FFFFFF', '🍽️'),
+    })
+      .addTo(map)
+      .bindPopup(escapeHtml(order.restaurantName));
+
+    if (customerMarkerRef.current) customerMarkerRef.current.remove();
+    customerMarkerRef.current = L.marker([destLat, destLng], {
+      icon: buildMarkerIcon(custLabel, '#FF9F43', '#17231D', '🏠'),
+    })
+      .addTo(map)
+      .bindPopup(escapeHtml(order.deliveryAddress));
+
+    if (routeLineRef.current) routeLineRef.current.remove();
+    routeLineRef.current = L.polyline(
+      routePath.map((p) => [p.lat, p.lng] as [number, number]),
+      {
+        color: '#087F5B',
+        weight: 5,
+        opacity: 0.45,
+        dashArray: routePath.length <= 2 ? '8, 8' : undefined,
+      }
+    ).addTo(map);
+
+    if (routePath.length >= 2) {
+      map.fitBounds(routeLineRef.current.getBounds(), { padding: [52, 52] });
+    }
+  }, [routePath, originLat, originLng, destLat, destLng, order.restaurantName, order.deliveryAddress, language]);
 
   // Sync progress baseline when order status transitions
   useEffect(() => {
@@ -272,9 +255,9 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
     }
   }, [order.status]);
 
-  // Smooth live driver animation along route polyline
+  // Smooth live driver movement simulation along route path
   useEffect(() => {
-    if (!isSimulating || order.status === 'DELIVERED' || order.status === 'CANCELLED') {
+    if (useLiveGps || !isSimulating || order.status === 'DELIVERED' || order.status === 'CANCELLED') {
       return;
     }
 
@@ -290,10 +273,13 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [isSimulating, order.status]);
+  }, [isSimulating, useLiveGps, order.status]);
 
-  // Compute current driver marker position along routePath
-  const liveDriverCoords = useMemo(() => {
+  // Calculate active driver coordinates (either real GPS or interpolated along OSRM route)
+  const liveDriverCoords = useMemo<LatLng>(() => {
+    if (useLiveGps && driver?.currentLocation) {
+      return driver.currentLocation;
+    }
     if (routePath.length >= 2) {
       const scaled = progress * (routePath.length - 1);
       const idx = Math.floor(scaled);
@@ -302,147 +288,92 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
       return interpolateLatLng(routePath[idx], routePath[nextIdx], frac);
     }
     return interpolateLatLng(restaurantCoords, customerCoords, progress);
-  }, [progress, routePath, restaurantCoords, customerCoords]);
+  }, [useLiveGps, driver?.currentLocation, progress, routePath, restaurantCoords, customerCoords]);
 
-  // Broadcast simulated position back to context only while actively simulating
+  // Update moving driver marker and completed route highlight
   useEffect(() => {
-    if (isSimulating && driver && order.driverId === driver.id) {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const driverLabel = order.driverName || (language === 'ar' ? 'السائق' : 'Livreur');
+    const isMoving = (isSimulating || useLiveGps) && order.status !== 'DELIVERED';
+
+    if (!driverMarkerRef.current) {
+      driverMarkerRef.current = L.marker([liveDriverCoords.lat, liveDriverCoords.lng], {
+        icon: buildMarkerIcon(driverLabel, '#111827', '#FF9F43', '🛵', isMoving),
+        zIndexOffset: 1000,
+      }).addTo(map);
+    } else {
+      driverMarkerRef.current.setLatLng([liveDriverCoords.lat, liveDriverCoords.lng]);
+      driverMarkerRef.current.setIcon(
+        buildMarkerIcon(driverLabel, '#111827', '#FF9F43', '🛵', isMoving)
+      );
+    }
+
+    // Highlight traversed portion of the route in solid emerald
+    if (progressLineRef.current) progressLineRef.current.remove();
+    if (!useLiveGps && routePath.length >= 2 && progress > 0) {
+      const endIdx = Math.max(1, Math.floor(progress * (routePath.length - 1)));
+      const doneSegment = routePath
+        .slice(0, endIdx + 1)
+        .map((p) => [p.lat, p.lng] as [number, number]);
+      doneSegment.push([liveDriverCoords.lat, liveDriverCoords.lng]);
+      progressLineRef.current = L.polyline(doneSegment, {
+        color: '#087F5B',
+        weight: 6,
+        opacity: 1,
+      }).addTo(map);
+    }
+  }, [liveDriverCoords, routePath, progress, isSimulating, useLiveGps, order.driverName, order.status, language]);
+
+  // Broadcast simulated position back to context
+  useEffect(() => {
+    if (!useLiveGps && isSimulating && driver && order.driverId === driver.id) {
       updateDriverLocation(driver.id, liveDriverCoords);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveDriverCoords.lat, liveDriverCoords.lng, isSimulating]);
-
-  const mapCenter = useMemo(
-    () => ({
-      lat: (restaurantCoords.lat + customerCoords.lat) / 2,
-      lng: (restaurantCoords.lng + customerCoords.lng) / 2,
-    }),
-    [restaurantCoords.lat, restaurantCoords.lng, customerCoords.lat, customerCoords.lng]
-  );
+  }, [liveDriverCoords.lat, liveDriverCoords.lng, isSimulating, useLiveGps]);
 
   const remainingDistanceKm = useMemo(() => {
+    if (useLiveGps && driver?.currentLocation) {
+      return (haversineMeters(driver.currentLocation, customerCoords) / 1000).toFixed(2);
+    }
     const totalMeters =
-      routeSummary?.distanceMeters ??
-      Math.hypot(
-        (customerCoords.lat - restaurantCoords.lat) * 111000,
-        (customerCoords.lng - restaurantCoords.lng) * 92000
-      );
-    return Math.max(0, ((totalMeters * (1 - progress)) / 1000)).toFixed(2);
-  }, [routeSummary, customerCoords, restaurantCoords, progress]);
+      routeSummary?.distanceMeters ?? haversineMeters(restaurantCoords, customerCoords);
+    return Math.max(0, (totalMeters * (1 - progress)) / 1000).toFixed(2);
+  }, [useLiveGps, driver?.currentLocation, routeSummary, customerCoords, restaurantCoords, progress]);
 
   const remainingMinutes = useMemo(() => {
-    const totalMins = routeSummary?.durationMillis
-      ? routeSummary.durationMillis / 60000
+    if (useLiveGps) {
+      return Math.max(1, Math.ceil(Number(remainingDistanceKm) * 3.5));
+    }
+    const totalMins = routeSummary?.durationSeconds
+      ? routeSummary.durationSeconds / 60
       : Math.max(5, Number(remainingDistanceKm) * 3.5);
     return Math.max(0, Math.ceil(totalMins * (1 - progress)));
-  }, [routeSummary, remainingDistanceKm, progress]);
+  }, [useLiveGps, routeSummary, remainingDistanceKm, progress]);
 
-  if (!apiKey) {
-    return (
-      <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-4 text-xs font-bold text-center">
-        {language === 'ar'
-          ? 'مفتاح خرائط جوجل (VITE_GOOGLE_MAPS_API_KEY) غير متوفر حالياً.'
-          : 'Google Maps API key (VITE_GOOGLE_MAPS_API_KEY) is not configured.'}
-      </div>
-    );
-  }
+  const recenterMap = () => {
+    if (!mapRef.current || !routeLineRef.current) return;
+    mapRef.current.fitBounds(routeLineRef.current.getBounds(), { padding: [52, 52] });
+  };
 
   return (
     <div className="space-y-3">
-      {/* Map Viewport (Explicit height prevents 0x0 collapse) */}
+      {/* Interactive OpenStreetMap / Leaflet Map */}
       <div
         className={`relative w-full ${
           compact ? 'h-[260px] sm:h-[300px]' : 'h-[320px] sm:h-[400px]'
         } rounded-2xl overflow-hidden border border-emerald-200 shadow-inner bg-emerald-50`}
       >
-        <APIProvider
-          apiKey={apiKey}
-          language={language === 'ar' ? 'ar' : 'fr'}
-          region="DZ"
-          libraries={['routes', 'marker']}
-        >
-          <GoogleMap
-            mapId="DEMO_MAP_ID"
-            defaultCenter={mapCenter}
-            defaultZoom={14}
-            gestureHandling="greedy"
-            disableDefaultUI={false}
-            streetViewControl={false}
-            mapTypeControl={false}
-            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-            className="w-full h-full"
-          >
-            <RouteOverlay
-              originLat={restaurantCoords.lat}
-              originLng={restaurantCoords.lng}
-              destLat={customerCoords.lat}
-              destLng={customerCoords.lng}
-              onPathReady={setRoutePath}
-              onSummaryReady={setRouteSummary}
-              onError={setRouteError}
-            />
+        <div ref={containerRef} className="w-full h-full z-0" />
 
-            {/* Restaurant Marker */}
-            <AdvancedMarker
-              position={restaurantCoords}
-              title={order.restaurantName}
-              zIndex={10}
-            >
-              <div className="flex flex-col items-center">
-                <span className="bg-[#087F5B] text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-md mb-1 whitespace-nowrap">
-                  {language === 'ar' ? 'المطعم' : 'Restaurant'}
-                </span>
-                <div className="w-9 h-9 rounded-full bg-[#087F5B] text-white flex items-center justify-center border-2 border-white shadow-lg">
-                  <Store className="w-4 h-4" />
-                </div>
-              </div>
-            </AdvancedMarker>
-
-            {/* Customer Delivery Address Marker */}
-            <AdvancedMarker
-              position={customerCoords}
-              title={order.deliveryAddress}
-              zIndex={10}
-            >
-              <div className="flex flex-col items-center">
-                <span className="bg-[#FF9F43] text-gray-950 text-[10px] font-black px-2 py-0.5 rounded-full shadow-md mb-1 whitespace-nowrap">
-                  {language === 'ar' ? 'عنوان التوصيل' : 'Livraison'}
-                </span>
-                <div className="w-9 h-9 rounded-full bg-[#FF9F43] text-gray-950 flex items-center justify-center border-2 border-white shadow-lg">
-                  <Home className="w-4 h-4" />
-                </div>
-              </div>
-            </AdvancedMarker>
-
-            {/* Live Moving Driver Marker */}
-            <AdvancedMarker
-              position={liveDriverCoords}
-              title={order.driverName || driver?.name || 'Driver'}
-              zIndex={25}
-            >
-              <div className="flex flex-col items-center">
-                <span className="bg-gray-900 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-md mb-1 whitespace-nowrap">
-                  {order.driverName || (language === 'ar' ? 'السائق' : 'Livreur')}
-                </span>
-                <div className="relative flex items-center justify-center">
-                  {isSimulating && (
-                    <span className="absolute w-12 h-12 rounded-full bg-emerald-500/35 animate-ping" />
-                  )}
-                  <div className="w-10 h-10 rounded-full bg-gray-900 text-[#FF9F43] flex items-center justify-center border-2 border-white shadow-xl">
-                    <Bike className="w-5 h-5" />
-                  </div>
-                </div>
-              </div>
-            </AdvancedMarker>
-          </GoogleMap>
-        </APIProvider>
-
-        {/* Live ETA Overlay Chip */}
-        <div className="absolute top-3 start-3 bg-white/95 backdrop-blur-md rounded-2xl px-3 py-2 shadow-lg border border-gray-100 flex items-center gap-3 text-xs font-bold">
+        {/* Live ETA & Distance Overlay */}
+        <div className="absolute top-3 start-3 z-[450] bg-white/95 backdrop-blur-md rounded-2xl px-3 py-2 shadow-lg border border-gray-100 flex items-center gap-3 text-xs font-bold">
           <div className="flex items-center gap-1 text-[#087F5B]">
             <Clock className="w-3.5 h-3.5 shrink-0" />
             <span>
-              {order.status === 'DELIVERED' || progress >= 1
+              {order.status === 'DELIVERED' || (!useLiveGps && progress >= 1)
                 ? language === 'ar'
                   ? 'وصل الطلب!'
                   : 'Arrivé !'
@@ -455,17 +386,35 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
             <span dir="ltr">{remainingDistanceKm} km</span>
           </div>
         </div>
+
+        {/* Recenter Button */}
+        <button
+          type="button"
+          onClick={recenterMap}
+          className="absolute bottom-7 end-3 z-[450] w-9 h-9 rounded-xl bg-white/95 hover:bg-white text-[#087F5B] border border-gray-200 shadow-md flex items-center justify-center transition"
+          title={language === 'ar' ? 'إعادة تمركز الخريطة' : 'Recentrer la carte'}
+          aria-label={language === 'ar' ? 'إعادة تمركز الخريطة' : 'Recentrer la carte'}
+        >
+          <LocateFixed className="w-4 h-4" />
+        </button>
+
+        {/* Free OpenStreetMap Badge */}
+        <div className="absolute top-3 end-3 z-[450] bg-emerald-950/80 text-emerald-100 backdrop-blur-sm text-[10px] font-bold px-2.5 py-1 rounded-full">
+          OpenStreetMap • {language === 'ar' ? 'مجاني' : 'Gratuit'}
+        </div>
       </div>
 
-      {/* Delivery Progress Bar */}
+      {/* Progress Bar & Controls */}
       <div className="bg-emerald-50/70 rounded-2xl p-3 border border-emerald-100 space-y-2">
-        <div className="flex items-center justify-between text-[11px] font-bold text-gray-700">
-          <span className="flex items-center gap-1">
-            <Store className="w-3.5 h-3.5 text-[#087F5B]" />
-            {order.restaurantName}
+        <div className="flex items-center justify-between text-[11px] font-bold text-gray-700 gap-2">
+          <span className="flex items-center gap-1 truncate">
+            <Store className="w-3.5 h-3.5 text-[#087F5B] shrink-0" />
+            <span className="truncate">{order.restaurantName}</span>
           </span>
-          <span className="text-[#087F5B] font-black">{Math.round(progress * 100)}%</span>
-          <span className="flex items-center gap-1">
+          <span className="text-[#087F5B] font-black shrink-0">
+            {useLiveGps ? 'GPS' : `${Math.round(progress * 100)}%`}
+          </span>
+          <span className="flex items-center gap-1 shrink-0">
             <MapPin className="w-3.5 h-3.5 text-[#FF9F43]" />
             {language === 'ar' ? 'باب دارك' : 'Domicile'}
           </span>
@@ -474,39 +423,50 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
         <div className="w-full h-2.5 bg-white rounded-full overflow-hidden border border-emerald-100">
           <div
             className="h-full bg-gradient-to-r from-[#087F5B] to-[#20A36B] rounded-full transition-all duration-700"
-            style={{ width: `${Math.round(progress * 100)}%` }}
+            style={{ width: `${useLiveGps ? 100 : Math.round(progress * 100)}%` }}
           />
         </div>
 
-        {/* Interactive Tracking Playback Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="text-[11px] text-gray-600 font-medium">
-            {order.status === 'DELIVERED' || progress >= 1
-              ? language === 'ar'
-                ? 'تم الوصول إلى عنوان التوصيل بنجاح.'
-                : 'Le livreur est arrivé à destination.'
-              : isSimulating
-              ? language === 'ar'
-                ? 'جاري تتبع حركة السائق مباشرة على المسار...'
-                : 'Suivi en direct du livreur sur l’itinéraire...'
-              : language === 'ar'
-              ? 'اضغط لتشغيل محاكاة حركة السائق من المطعم إليك'
-              : 'Lancer la simulation du trajet en direct'}
+          <div className="text-[11px] text-gray-600 font-medium flex items-center gap-1.5">
+            <Bike className="w-3.5 h-3.5 text-[#087F5B] shrink-0" />
+            <span>
+              {order.status === 'DELIVERED' || (!useLiveGps && progress >= 1)
+                ? language === 'ar'
+                  ? 'تم الوصول إلى عنوان التوصيل بنجاح.'
+                  : 'Le livreur est arrivé à destination.'
+                : useLiveGps
+                ? language === 'ar'
+                  ? 'عرض موقع السائق الحقيقي عبر GPS'
+                  : 'Position GPS réelle du livreur'
+                : isSimulating
+                ? language === 'ar'
+                  ? 'جاري تتبع حركة السائق مباشرة على خريطة الوادي...'
+                  : 'Suivi en direct du livreur sur OpenStreetMap...'
+                : language === 'ar'
+                ? 'اضغط لتشغيل التتبع المباشر من المطعم إليك'
+                : 'Lancer le suivi en direct du trajet'}
+            </span>
           </div>
 
           {order.status !== 'DELIVERED' && order.status !== 'CANCELLED' && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => {
+                  setUseLiveGps(false);
                   if (progress >= 1) setProgress(0);
                   setIsSimulating((prev) => !prev);
                 }}
                 className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#087F5B] hover:bg-[#065F43] text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition"
               >
-                {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {!useLiveGps && isSimulating ? (
+                  <Pause className="w-3.5 h-3.5" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
                 <span>
-                  {isSimulating
+                  {!useLiveGps && isSimulating
                     ? language === 'ar'
                       ? 'إيقاف'
                       : 'Pause'
@@ -515,9 +475,28 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
                     : 'Suivre'}
                 </span>
               </button>
+
               <button
                 type="button"
                 onClick={() => {
+                  setIsSimulating(false);
+                  setUseLiveGps((prev) => !prev);
+                }}
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border transition ${
+                  useLiveGps
+                    ? 'bg-[#FF9F43] text-gray-950 border-amber-400'
+                    : 'bg-white hover:bg-gray-100 text-gray-700 border-gray-200'
+                }`}
+                title={language === 'ar' ? 'التبديل إلى موقع GPS السائق' : 'Basculer vers GPS réel'}
+              >
+                <LocateFixed className="w-3.5 h-3.5" />
+                <span>GPS</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUseLiveGps(false);
                   setIsSimulating(false);
                   setProgress(0);
                 }}
@@ -529,14 +508,6 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({ order, compact
             </div>
           )}
         </div>
-
-        {routeError && (
-          <div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 font-bold">
-            {language === 'ar'
-              ? 'تعذّر حساب المسار الدقيق عبر الشبكة، يتم عرض مسار مباشر تقريبي.'
-              : 'Itinéraire exact indisponible, affichage du trajet direct.'}
-          </div>
-        )}
       </div>
     </div>
   );

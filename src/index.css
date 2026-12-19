@@ -180,3 +180,22 @@ html[data-input="touch"] a[role="button"] {
 ::-webkit-scrollbar-thumb:hover {
   background: #94A3B8;
 }
+
+/* Leaflet / OpenStreetMap marker styles */
+.ouedfood-leaflet-marker {
+  background: transparent;
+  border: none;
+}
+
+@keyframes ouedfoodPing {
+  75%,
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.leaflet-container {
+  font-family: 'Cairo', sans-serif;
+  z-index: 0;
+}
