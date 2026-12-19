@@ -63,6 +63,7 @@ export interface Restaurant {
   minOrder: number;
   commissionRate: number; // percentage e.g. 10%
   ownerId: string;
+  coordinates?: { lat: number; lng: number };
 }
 
 export interface CartItem {

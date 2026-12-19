@@ -50,6 +50,7 @@ interface OuedFoodContextType {
   
   // Driver Actions
   toggleDriverOnline: (driverId: string) => void;
+  updateDriverLocation: (driverId: string, location: { lat: number; lng: number }) => void;
   acceptOrderByDriver: (orderId: string, driverId: string) => void;
   declineOrderByDriver: (orderId: string, driverId: string, reason?: string) => void;
   cancelOrderByDriver: (orderId: string, driverId: string, reason?: string) => void;
@@ -630,6 +631,10 @@ export const OuedFoodProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setDrivers(prev => prev.map(d => d.id === driverId ? { ...d, isOnline: !d.isOnline } : d));
   };
 
+  const updateDriverLocation = (driverId: string, location: { lat: number; lng: number }) => {
+    setDrivers(prev => prev.map(d => d.id === driverId ? { ...d, currentLocation: location } : d));
+  };
+
   // Admin actions
   const approveRestaurant = (restaurantId: string) => {
     setRestaurants(prev => prev.map(r => r.id === restaurantId ? { ...r, isOpen: true } : r));
@@ -690,6 +695,7 @@ export const OuedFoodProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       deleteMenuItem,
       toggleRestaurantOpen,
       toggleDriverOnline,
+      updateDriverLocation,
       acceptOrderByDriver,
       declineOrderByDriver,
       cancelOrderByDriver,

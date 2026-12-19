@@ -19,7 +19,8 @@ export const INITIAL_RESTAURANTS: Restaurant[] = [
     phone: '032 21 45 67',
     minOrder: 1000,
     commissionRate: 12,
-    ownerId: 'owner-1'
+    ownerId: 'owner-1',
+    coordinates: { lat: 33.3561, lng: 6.8437 }
   },
   {
     id: 'rest-2',
@@ -39,7 +40,8 @@ export const INITIAL_RESTAURANTS: Restaurant[] = [
     phone: '032 25 89 10',
     minOrder: 800,
     commissionRate: 10,
-    ownerId: 'owner-2'
+    ownerId: 'owner-2',
+    coordinates: { lat: 33.3622, lng: 6.8548 }
   },
   {
     id: 'rest-3',
@@ -59,7 +61,8 @@ export const INITIAL_RESTAURANTS: Restaurant[] = [
     phone: '032 28 33 44',
     minOrder: 1500,
     commissionRate: 12,
-    ownerId: 'owner-3'
+    ownerId: 'owner-3',
+    coordinates: { lat: 33.3485, lng: 6.8390 }
   },
   {
     id: 'rest-4',
@@ -79,7 +82,8 @@ export const INITIAL_RESTAURANTS: Restaurant[] = [
     phone: '032 20 11 22',
     minOrder: 500,
     commissionRate: 10,
-    ownerId: 'owner-4'
+    ownerId: 'owner-4',
+    coordinates: { lat: 33.3601, lng: 6.8412 }
   }
 ];
 

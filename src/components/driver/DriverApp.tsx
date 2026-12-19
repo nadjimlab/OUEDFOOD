@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useOuedFood } from '../../context/OuedFoodContext';
 import { Order, OrderStatus } from '../../types';
+import { LiveDeliveryMap } from '../maps/LiveDeliveryMap';
 import {
   MapPin, Phone, CheckCircle2, QrCode, XCircle,
-  RotateCcw, AlertTriangle, Check, X
+  RotateCcw, AlertTriangle, Check, X, Navigation, LocateFixed
 } from 'lucide-react';
 
 export const DriverApp: React.FC = () => {
   const {
-    orders, drivers, toggleDriverOnline, updateOrderStatus,
+    orders, drivers, toggleDriverOnline, updateDriverLocation, updateOrderStatus,
     acceptOrderByDriver, declineOrderByDriver, cancelOrderByDriver,
     restoreDeclinedOrdersForDriver, verifyOrderQr, language
   } = useOuedFood();
@@ -41,7 +42,47 @@ export const DriverApp: React.FC = () => {
   const [scanToken, setScanToken] = useState('');
   const [cancelTargetOrder, setCancelTargetOrder] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [mapPreviewOrder, setMapPreviewOrder] = useState<Order | null>(null);
+  const [gpsSharing, setGpsSharing] = useState(false);
+  const gpsWatchIdRef = useRef<number | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!gpsSharing || !('geolocation' in navigator)) {
+      if (gpsWatchIdRef.current !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+      return;
+    }
+
+    gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        updateDriverLocation(currentDriver.id, {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        });
+      },
+      () => {
+        setGpsSharing(false);
+        showFeedback(
+          'error',
+          language === 'ar'
+            ? 'تعذّر الحصول على موقع GPS. يرجى التحقق من أذونات الموقع.'
+            : 'Impossible d’accéder à la position GPS.'
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+
+    return () => {
+      if (gpsWatchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gpsSharing, currentDriver.id]);
 
   const completedCount = orders.filter(
     o => o.driverId === currentDriver.id && o.status === 'DELIVERED'
@@ -170,20 +211,43 @@ export const DriverApp: React.FC = () => {
         </button>
       </div>
 
-      {/* Driver Daily Earnings Summary */}
-      <div className="bg-[#087F5B] text-white p-4 flex items-center justify-between shadow-inner">
-        <div>
-          <div className="text-[10px] text-emerald-100 uppercase font-bold">
-            {language === 'ar' ? 'أرباح اليوم' : 'Gains du jour'}
+      {/* Driver Daily Earnings Summary + Explicit GPS Sharing Toggle */}
+      <div className="bg-[#087F5B] text-white p-4 space-y-2.5 shadow-inner">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-[10px] text-emerald-100 uppercase font-bold">
+              {language === 'ar' ? 'أرباح اليوم' : 'Gains du jour'}
+            </div>
+            <div className="text-xl font-black">{totalEarnings} دج</div>
           </div>
-          <div className="text-xl font-black">{totalEarnings} دج</div>
-        </div>
-        <div className="text-right">
-          <div className="text-[10px] text-emerald-100 uppercase font-bold">
-            {language === 'ar' ? 'الطلبات المكتملة' : 'Livraisons'}
+          <div className="text-right">
+            <div className="text-[10px] text-emerald-100 uppercase font-bold">
+              {language === 'ar' ? 'الطلبات المكتملة' : 'Livraisons'}
+            </div>
+            <div className="text-xl font-black">{completedCount}</div>
           </div>
-          <div className="text-xl font-black">{completedCount}</div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setGpsSharing((prev) => !prev)}
+          className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition ${
+            gpsSharing
+              ? 'bg-[#FF9F43] text-gray-950 shadow'
+              : 'bg-white/15 hover:bg-white/25 text-white'
+          }`}
+        >
+          <LocateFixed className="w-3.5 h-3.5" />
+          <span>
+            {gpsSharing
+              ? language === 'ar'
+                ? 'بث موقعي المباشر مفعّل (اضغط للإيقاف)'
+                : 'Partage GPS actif (arrêter)'
+              : language === 'ar'
+              ? 'تفعيل بث موقعي المباشر للزبون (GPS)'
+              : 'Activer le partage GPS en direct'}
+          </span>
+        </button>
       </div>
 
       {/* Inline Toast Feedback */}
@@ -386,14 +450,24 @@ export const DriverApp: React.FC = () => {
                       )}
 
                       {isAcceptedByMe && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenCancelModal(order)}
-                          className="w-full py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>{language === 'ar' ? 'إلغاء التوصيل / الطلب' : 'Annuler la livraison'}</span>
-                        </button>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setMapPreviewOrder(order)}
+                            className="py-2 bg-emerald-50 hover:bg-emerald-100 text-[#087F5B] border border-emerald-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                          >
+                            <Navigation className="w-3.5 h-3.5" />
+                            <span>{language === 'ar' ? 'خريطة المسار' : 'Itinéraire'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCancelModal(order)}
+                            className="py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>{language === 'ar' ? 'إلغاء' : 'Annuler'}</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -502,6 +576,29 @@ export const DriverApp: React.FC = () => {
                 {language === 'ar' ? 'تراجع' : 'Retour'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Driver Route Map Preview Modal */}
+      {mapPreviewOrder && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-sm text-gray-900">
+                {language === 'ar'
+                  ? `خريطة مسار التوصيل — ${mapPreviewOrder.id}`
+                  : `Itinéraire — ${mapPreviewOrder.id}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMapPreviewOrder(null)}
+                className="p-2 rounded-full hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <LiveDeliveryMap order={mapPreviewOrder} compact />
           </div>
         </div>
       )}
